@@ -9,22 +9,29 @@ import jakarta.xml.ws.soap.SOAPFaultException
 import net.logstash.logback.argument.StructuredArguments.kv
 import org.slf4j.LoggerFactory
 import org.w3c.dom.Element
-import org.w3c.dom.NodeList
+import org.w3c.dom.Node
+import javax.naming.NamingException
 import javax.xml.namespace.QName
 
 private val logger = LoggerFactory.getLogger(SecurityHeaderHandler::class.java)
 
 private const val SAML2_NS = "urn:oasis:names:tc:SAML:2.0:assertion"
 private const val SAML1_NS = "urn:oasis:names:tc:SAML:1.0:assertion"
-private const val XMLDSIG_NS = "http://www.w3.org/2000/09/xmldsig#"
 private const val WSSE_NS = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+private const val WSU_NS = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"
+private const val PASSWORD_TEXT = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordText"
 private const val SOAP_ENV_NS = "http://schemas.xmlsoap.org/soap/envelope/"
 
 class SecurityHeaderHandler(
-    private val allowedUsernames: Set<String> = System.getenv("ALLOWED_USERNAMES")
-        ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
-        ?: emptySet()
+    private val allowedUsername: String,
+    private val passwordValidator: PasswordValidator
 ) : SOAPHandler<SOAPMessageContext> {
+
+    init {
+        require(allowedUsername.isNotBlank() && ',' !in allowedUsername) {
+            "ALLOWED_USERNAMES must contain exactly one service username"
+        }
+    }
 
     companion object {
         private val SECURITY_HEADER = QName(WSSE_NS, "Security")
@@ -46,122 +53,60 @@ class SecurityHeaderHandler(
 
     private fun validateSecurityHeader(message: SOAPMessage) {
         try {
-            val header = message.soapHeader
-            if (header == null) {
-                logger.warn("Request rejected: no SOAP header present")
-                rejectWithFault("Request rejected: no SOAP header present")
+            val header = requireNotNull(message.soapHeader)
+            for (ns in listOf(SAML1_NS, SAML2_NS)) {
+                require(header.getElementsByTagNameNS(ns, "Assertion").length == 0)
             }
+            require(header.getElementsByTagNameNS(WSSE_NS, "BinarySecurityToken").length == 0)
+            require(header.getElementsByTagNameNS(WSSE_NS, "Security").length == 1)
+            require(header.getElementsByTagNameNS(WSSE_NS, "UsernameToken").length == 1)
 
-            val securityHeaders = header.getChildElements(SECURITY_HEADER)
-            if (!securityHeaders.hasNext()) {
-                logger.warn("Request rejected: no WS-Security header present")
-                rejectWithFault("Request rejected: no WS-Security header present")
-            }
+            val security = header.childElements().single { it.hasName(WSSE_NS, "Security") }
+            require(security.getAttributeNS(SOAP_ENV_NS, "actor").isEmpty())
+            val token = security.childElements().single()
+            require(token.hasName(WSSE_NS, "UsernameToken"))
 
-            val securityElement = securityHeaders.next() as Element
-            val assertion = findAssertion(securityElement)
-
-            if (assertion == null) {
-                val usernameToken = findFirst(securityElement, WSSE_NS, "UsernameToken")
-                if (usernameToken != null) {
-                    val username = getElementText(usernameToken, WSSE_NS, "Username")
-                    if (username != null && username in allowedUsernames) {
-                        logger.info("Request authorized: {}", kv("wsse_username", username))
-                        return
-                    }
-                    logger.warn("Request rejected: {}", kv("wsse_username", username ?: "empty"))
-                    rejectWithFault("Request rejected: unauthorized username")
-                }
-                val childElements = buildList {
-                    val children = securityElement.childNodes
-                    for (i in 0 until children.length) {
-                        val child = children.item(i)
-                        if (child is Element) {
-                            add("{${child.namespaceURI}}${child.localName}")
-                        }
-                    }
-                }
-                logger.warn(
-                    "Request rejected, unknown security content: {}",
-                    kv("security_children", childElements)
-                )
-                rejectWithFault("Request rejected: unknown security content")
-            }
-
-            val samlNs = assertion.namespaceURI
-            val issuer = getElementText(assertion, samlNs, "Issuer")
-            val nameId = findNameId(assertion, samlNs)
-            val conditions = findFirst(assertion, samlNs, "Conditions")
-            val notBefore = conditions?.getAttribute("NotBefore")
-            val notOnOrAfter = conditions?.getAttribute("NotOnOrAfter")
-            val audience = findAudience(conditions, samlNs)
-            val authnContext = findAuthnContextClassRef(assertion, samlNs)
-            val signatureAlgorithm = findSignatureAlgorithm(assertion)
-
-            logger.info(
-                "SAML assertion details: {}, {}, {}, {}, {}, {}, {}",
-                kv("saml_issuer", issuer ?: "unknown"),
-                kv("saml_subject", nameId ?: "unknown"),
-                kv("saml_not_before", notBefore ?: "not set"),
-                kv("saml_not_on_or_after", notOnOrAfter ?: "not set"),
-                kv("saml_audience", audience ?: "not set"),
-                kv("saml_authn_context", authnContext ?: "not set"),
-                kv("saml_signed", if (signatureAlgorithm != null) "yes ($signatureAlgorithm)" else "no")
+            val children = token.childElements()
+            val allowedChildren = setOf(
+                QName(WSSE_NS, "Username"), QName(WSSE_NS, "Password"),
+                QName(WSSE_NS, "Nonce"), QName(WSU_NS, "Created")
             )
+            require(children.all { QName(it.namespaceURI, it.localName) in allowedChildren })
+            require(children.map { QName(it.namespaceURI, it.localName) }.distinct().size == children.size)
+            val usernameElement = children.single { it.hasName(WSSE_NS, "Username") }
+            val passwordElement = children.single { it.hasName(WSSE_NS, "Password") }
+            require(usernameElement.childElements().isEmpty() && passwordElement.childElements().isEmpty())
+            require(passwordElement.getAttribute("Type") == PASSWORD_TEXT)
+
+            val username = usernameElement.textContent
+            val password = passwordElement.textContent
+            if (username != allowedUsername || password.isBlank() || !passwordValidator.validate(username, password)) {
+                logger.warn("Request rejected: invalid credentials")
+                rejectWithFault("Request rejected: invalid credentials")
+            }
+            logger.info("Request authorized: {}", kv("wsse_username", username))
         } catch (e: SOAPFaultException) {
             throw e
+        } catch (e: NamingException) {
+            logger.warn("Request rejected: LDAP unavailable ({})", e.javaClass.simpleName)
+            rejectWithFault("Authentication service unavailable", "Server")
         } catch (e: Exception) {
-            logger.warn("Error processing security header, rejecting request", e)
-            rejectWithFault("Error processing security header")
+            logger.warn("Request rejected: invalid security header ({})", e.javaClass.simpleName)
+            rejectWithFault("Request rejected: invalid security header")
         }
     }
 
-    private fun rejectWithFault(message: String): Nothing {
+    private fun rejectWithFault(message: String, code: String = "Client"): Nothing {
         val fault = SOAPFactory.newInstance().createFault(
             message,
-            QName(SOAP_ENV_NS, "Client")
+            QName(SOAP_ENV_NS, code)
         )
         throw SOAPFaultException(fault)
     }
 
-    private fun findAssertion(securityElement: Element): Element? {
-        for (ns in listOf(SAML2_NS, SAML1_NS)) {
-            val assertions = securityElement.getElementsByTagNameNS(ns, "Assertion")
-            if (assertions.length > 0) return assertions.item(0) as Element
-        }
-        return null
-    }
+    private fun Node.childElements(): List<Element> =
+        (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }
 
-    private fun findNameId(assertion: Element, ns: String): String? {
-        val subject = findFirst(assertion, ns, "Subject") ?: return null
-        return getElementText(subject, ns, "NameID")
-    }
-
-    private fun findAudience(conditions: Element?, ns: String): String? {
-        if (conditions == null) return null
-        val restriction = findFirst(conditions, ns, "AudienceRestriction") ?: return null
-        return getElementText(restriction, ns, "Audience")
-    }
-
-    private fun findAuthnContextClassRef(assertion: Element, ns: String): String? {
-        val authnStatement = findFirst(assertion, ns, "AuthnStatement") ?: return null
-        val authnContext = findFirst(authnStatement, ns, "AuthnContext") ?: return null
-        return getElementText(authnContext, ns, "AuthnContextClassRef")
-    }
-
-    private fun findSignatureAlgorithm(assertion: Element): String? {
-        val signedInfo = findFirst(assertion, XMLDSIG_NS, "SignedInfo") ?: return null
-        val signatureMethod = findFirst(signedInfo, XMLDSIG_NS, "SignatureMethod") ?: return null
-        return signatureMethod.getAttribute("Algorithm")
-    }
-
-    private fun findFirst(parent: Element, ns: String, localName: String): Element? {
-        val nodes: NodeList = parent.getElementsByTagNameNS(ns, localName)
-        return if (nodes.length > 0) nodes.item(0) as Element else null
-    }
-
-    private fun getElementText(parent: Element, ns: String, localName: String): String? {
-        val element = findFirst(parent, ns, localName) ?: return null
-        return element.textContent?.trim()
-    }
+    private fun Element.hasName(namespace: String, name: String): Boolean =
+        namespaceURI == namespace && localName == name
 }

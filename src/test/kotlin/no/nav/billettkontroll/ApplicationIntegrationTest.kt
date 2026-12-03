@@ -13,8 +13,11 @@ import java.net.http.HttpResponse
 import java.time.Duration
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.xpath.XPathFactory
+import javax.naming.CommunicationException
 
 private const val SOAP_CONTENT_TYPE = "text/xml; charset=utf-8"
+private const val TEST_WSSE_NS = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
+private const val TEST_PASSWORD_TEXT = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordText"
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApplicationIntegrationTest {
@@ -23,6 +26,7 @@ class ApplicationIntegrationTest {
     private lateinit var skjermedeWireMock: WireMockServer
     private lateinit var httpServer: com.sun.net.httpserver.HttpServer
     private lateinit var endpoint: Endpoint
+    private lateinit var passwordValidator: PasswordValidator
 
     private var serverPort: Int = 0
     private val httpClient = HttpClient.newBuilder()
@@ -58,7 +62,10 @@ class ApplicationIntegrationTest {
             tokenClient = tokenClient
         )
         val service = PipEgenAnsattServiceImpl(skjermedePersonerClient)
-        val securityHandler = SecurityHeaderHandler(allowedUsernames = setOf("test-system"))
+        val securityHandler = SecurityHeaderHandler(
+            allowedUsername = "test-system",
+            passwordValidator = { username, password -> passwordValidator.validate(username, password) }
+        )
 
         val result = startServer(port = 0, service = service, securityHandler = securityHandler)
         httpServer = result.first
@@ -77,6 +84,7 @@ class ApplicationIntegrationTest {
     @BeforeEach
     fun resetSkjermedeStubs() {
         skjermedeWireMock.resetAll()
+        passwordValidator = CachingPasswordValidator({ _, password -> password == "test-password" })
     }
 
     @Test
@@ -186,17 +194,80 @@ class ApplicationIntegrationTest {
         )
     }
 
-    private fun sendSoapRequest(ident: String): HttpResponse<String> {
+    @Test
+    fun `SAML gir ingen omgaaelse sammen med UsernameToken`() {
+        passwordValidator = PasswordValidator { _, _ -> fail("SAML must not reach LDAP") }
+        val header = securityHeader(
+            usernameToken() + """<Assertion xmlns="urn:oasis:names:tc:SAML:2.0:assertion"/>"""
+        )
+
+        val response = sendSoapRequest("12345678901", header)
+
+        assertEquals(500, response.statusCode())
+        assertTrue(response.body().contains("Fault"))
+        skjermedeWireMock.verify(0, postRequestedFor(urlEqualTo("/skjermet")))
+    }
+
+    @Test
+    fun `feil passord avvises selv om brukernavnet er tillatt`() {
+        val response = sendSoapRequest("12345678901", securityHeader(usernameToken(password = "wrong-password")))
+
+        assertEquals(500, response.statusCode())
+        assertTrue(response.body().contains("Fault"))
+        skjermedeWireMock.verify(0, postRequestedFor(urlEqualTo("/skjermet")))
+    }
+
+    @Test
+    fun `LDAP-feil avvises uten detaljer eller downstream-kall`() {
+        passwordValidator = PasswordValidator { _, _ -> throw CommunicationException("sensitive-ldap-details") }
+
+        val response = sendSoapRequest("12345678901")
+
+        assertEquals(500, response.statusCode())
+        assertTrue(response.body().contains("Server"))
+        assertFalse(response.body().contains("sensitive-ldap-details"))
+        skjermedeWireMock.verify(0, postRequestedFor(urlEqualTo("/skjermet")))
+    }
+
+    @Test
+    fun `passordets mellomrom bevares`() {
+        passwordValidator = CachingPasswordValidator({ _, password -> password == " test-password " })
+        skjermedeWireMock.stubFor(
+            post(urlEqualTo("/skjermet"))
+                .willReturn(aResponse().withStatus(200).withBody("true"))
+        )
+
+        val response = sendSoapRequest(
+            "12345678901", securityHeader(usernameToken(password = " test-password "))
+        )
+
+        assertEquals(200, response.statusCode())
+        assertTrue(parseEgenAnsatt(response.body()))
+    }
+
+    private fun usernameToken(
+        username: String = "test-system",
+        password: String = "test-password"
+    ): String = """
+        <wsse:UsernameToken>
+          <wsse:Username>$username</wsse:Username>
+          <wsse:Password Type="$TEST_PASSWORD_TEXT">$password</wsse:Password>
+        </wsse:UsernameToken>
+    """.trimIndent()
+
+    private fun securityHeader(content: String = usernameToken()): String =
+        """<wsse:Security xmlns:wsse="$TEST_WSSE_NS">$content</wsse:Security>"""
+
+    private fun sendSoapRequest(
+        ident: String,
+        securityHeader: String = securityHeader()
+    ): HttpResponse<String> {
         val soapEnvelope = """
             <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
                               xmlns:tns="http://nav.no/tjeneste/pip/pipEgenAnsatt/v1/"
                               xmlns:wsse="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd">
               <soapenv:Header>
-                <wsse:Security>
-                  <wsse:UsernameToken>
-                    <wsse:Username>test-system</wsse:Username>
-                  </wsse:UsernameToken>
-                </wsse:Security>
+                $securityHeader
               </soapenv:Header>
               <soapenv:Body>
                 <tns:erEgenAnsattEllerIFamilieMedEgenAnsatt>
