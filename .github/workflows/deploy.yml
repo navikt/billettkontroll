@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - sandbox
   pull_request:
     branches:
       - main
@@ -39,7 +40,7 @@ jobs:
         run: ./mvnw test -B
 
       - name: Build and push Docker image
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/sandbox'
         uses: nais/docker-build-push@dd7421d5068057a020ca46ead966c26190c516b1
         id: docker-build-push
         with:
@@ -50,7 +51,7 @@ jobs:
   deploy-dev:
     name: Deploy to dev
     needs: build
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/sandbox'
     runs-on: ubuntu-latest
     permissions:
       contents: read
