@@ -53,6 +53,15 @@ spec:
         - application: skjermede-personer-pip
           namespace: nom
 
+  observability:
+    autoInstrumentation:
+      enabled: true
+      runtime: java
+    logging:
+      destinations:
+        - id: elastic
+        - id: loki
+
   env:
     - name: JAVA_OPTS
       value: "-XX:MaxRAMPercentage=75.0 -XX:+UseParallelGC"
