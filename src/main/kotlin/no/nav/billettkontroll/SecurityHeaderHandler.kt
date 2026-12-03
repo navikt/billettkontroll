@@ -88,7 +88,11 @@ class SecurityHeaderHandler(
         } catch (e: SOAPFaultException) {
             throw e
         } catch (e: NamingException) {
-            logger.warn("Request rejected: LDAP unavailable ({})", e.javaClass.simpleName)
+            logger.warn(
+                "Request rejected: LDAP unavailable: {}, {}",
+                kv("auth_event", "ldap_bind_error"),
+                kv("error_type", e.javaClass.simpleName)
+            )
             rejectWithFault("Authentication service unavailable", "Server")
         } catch (e: Exception) {
             logger.warn("Request rejected: invalid security header ({})", e.javaClass.simpleName)

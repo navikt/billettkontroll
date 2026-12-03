@@ -1,5 +1,7 @@
 package no.nav.billettkontroll
 
+import net.logstash.logback.argument.StructuredArguments.kv
+import org.slf4j.LoggerFactory
 import java.net.URI
 import java.time.Duration
 import java.util.Hashtable
@@ -14,6 +16,7 @@ class LdapPasswordValidator(
     readTimeout: Duration = Duration.ofSeconds(5),
     private val createContext: (Hashtable<String, Any>) -> Context = { InitialLdapContext(it, null) }
 ) : PasswordValidator {
+    private val logger = LoggerFactory.getLogger(javaClass)
     private val connectTimeoutMillis = connectTimeout.toMillis()
     private val readTimeoutMillis = readTimeout.toMillis()
 
@@ -47,13 +50,20 @@ class LdapPasswordValidator(
         }
 
         return try {
-            val context = createContext(environment)
-            try {
-                true
-            } finally {
-                context.close()
-            }
+            // InitialLdapContext performs the bind during construction.
+            createContext(environment).close()
+            logger.info(
+                "LDAP bind succeeded: {}, {}",
+                kv("auth_event", "ldap_bind_success"),
+                kv("wsse_username", username)
+            )
+            true
         } catch (_: AuthenticationException) {
+            logger.warn(
+                "LDAP bind rejected: {}, {}",
+                kv("auth_event", "ldap_bind_rejected"),
+                kv("wsse_username", username)
+            )
             false
         } finally {
             environment.remove(Context.SECURITY_CREDENTIALS)

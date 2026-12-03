@@ -1,7 +1,13 @@
 package no.nav.billettkontroll
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -9,6 +15,39 @@ import java.util.concurrent.TimeUnit
 import javax.naming.CommunicationException
 
 class CachingPasswordValidatorTest {
+    private val logger = LoggerFactory.getLogger(CachingPasswordValidator::class.java) as Logger
+    private lateinit var logs: ListAppender<ILoggingEvent>
+
+    @BeforeEach
+    fun captureLogs() {
+        logs = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(logs)
+    }
+
+    @AfterEach
+    fun stopCapturingLogs() {
+        logger.detachAppender(logs)
+        logs.stop()
+    }
+
+    @Test
+    fun `logger bare reelle cachetreff uten passord`() {
+        val password = "sensitive-client-password"
+        val validator = CachingPasswordValidator({ _, candidate -> candidate == password })
+
+        assertTrue(validator.validate("service", password))
+        assertFalse(validator.validate("service", "wrong-password"))
+        assertTrue(logs.list.isEmpty())
+
+        assertTrue(validator.validate("service", password))
+        val event = logs.list.single()
+        assertTrue(event.formattedMessage.contains("auth_event=ldap_cache_hit"))
+        assertTrue(event.formattedMessage.contains("wsse_username=service"))
+        assertTrue(event.formattedMessage.contains("cache_age_seconds="))
+        assertFalse(event.formattedMessage.contains(password))
+        assertNull(event.throwableProxy)
+    }
+
     @Test
     fun `cachetreff krever samme brukernavn og entydig credential-par`() {
         var calls = 0

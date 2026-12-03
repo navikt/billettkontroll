@@ -1,10 +1,16 @@
 package no.nav.billettkontroll
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.util.Hashtable
 import javax.naming.AuthenticationException
@@ -12,6 +18,21 @@ import javax.naming.CommunicationException
 import javax.naming.Context
 
 class LdapPasswordValidatorTest {
+    private val logger = LoggerFactory.getLogger(LdapPasswordValidator::class.java) as Logger
+    private lateinit var logs: ListAppender<ILoggingEvent>
+
+    @BeforeEach
+    fun captureLogs() {
+        logs = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(logs)
+    }
+
+    @AfterEach
+    fun stopCapturingLogs() {
+        logger.detachAppender(logs)
+        logs.stop()
+    }
+
     @Test
     fun `binder med innkommende brukernavn og konfigurert domene og uendret passord`() {
         val context = mockk<Context>()
@@ -43,6 +64,10 @@ class LdapPasswordValidatorTest {
         assertTrue(validator.validate(username, " password "))
         verify(exactly = 2) { context.close() }
         assertFalse(environment.containsKey(Context.SECURITY_CREDENTIALS))
+        assertEquals(2, logs.list.size)
+        assertTrue(logs.list.all { it.formattedMessage.contains("auth_event=ldap_bind_success") })
+        assertTrue(logs.list.last().formattedMessage.contains("wsse_username=other-service"))
+        assertFalse(logs.list.any { it.formattedMessage.contains(" password ") })
     }
 
     @Test
@@ -66,12 +91,16 @@ class LdapPasswordValidatorTest {
             domain = "example.test",
             createContext = {
                 environment = it
-                throw AuthenticationException("Invalid credentials")
+                throw AuthenticationException("Invalid credentials: wrong-password")
             }
         )
 
         assertFalse(validator.validate("service", "wrong-password"))
         assertFalse(environment.containsKey(Context.SECURITY_CREDENTIALS))
+        val event = logs.list.single()
+        assertTrue(event.formattedMessage.contains("auth_event=ldap_bind_rejected"))
+        assertFalse(event.formattedMessage.contains("wrong-password"))
+        assertNull(event.throwableProxy)
     }
 
     @Test
@@ -83,6 +112,7 @@ class LdapPasswordValidatorTest {
         )
 
         assertThrows(CommunicationException::class.java) { validator.validate("service", "password") }
+        assertFalse(logs.list.any { it.formattedMessage.contains("ldap_bind_success") })
     }
 
     @Test
