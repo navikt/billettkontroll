@@ -45,6 +45,10 @@ spec:
 
   accessPolicy:
     outbound:
+      external:
+        - host: ldapgw.adeo.no
+          ports:
+            - port: 636
       rules:
         - application: skjermede-personer-pip
           namespace: nom
@@ -58,3 +62,7 @@ spec:
       value: "api://prod-gcp.nom.skjermede-personer-pip/.default"
     - name: ALLOWED_USERNAMES
       value: "srvInfotrygd-facade"
+    - name: LDAP_URL
+      value: "ldaps://ldapgw.adeo.no:636"
+    - name: LDAP_DOMAIN
+      value: "adeo.no"
