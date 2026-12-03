@@ -40,7 +40,7 @@ jobs:
 
       - name: Build and push Docker image
         if: github.ref == 'refs/heads/main'
-        uses: nais/docker-build-push@bfbdd06e303c63a7d697da6f391ffc6b81f60db2
+        uses: nais/docker-build-push@3e42fae6ac1ea2bd479af6e343f711cc0a47f6ef
         id: docker-build-push
         with:
           team: teampensjon
