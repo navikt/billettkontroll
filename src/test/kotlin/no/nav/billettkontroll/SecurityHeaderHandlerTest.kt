@@ -1,5 +1,8 @@
 package no.nav.billettkontroll
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.mockk.every
 import io.mockk.mockk
 import jakarta.xml.soap.MessageFactory
@@ -10,6 +13,7 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
+import org.slf4j.LoggerFactory
 import javax.naming.CommunicationException
 
 private const val WSSE = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
@@ -77,11 +81,25 @@ class SecurityHeaderHandlerTest {
         val handler = SecurityHeaderHandler("test-system") { _, _ ->
             throw CommunicationException("sensitive-ldap-details")
         }
+        val logger = LoggerFactory.getLogger(SecurityHeaderHandler::class.java) as Logger
+        val logs = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(logs)
 
-        val fault = assertThrows(SOAPFaultException::class.java) { handler.handleMessage(context(security())) }
+        try {
+            val fault = assertThrows(SOAPFaultException::class.java) { handler.handleMessage(context(security())) }
 
-        assertEquals("Server", fault.fault.faultCodeAsQName.localPart)
-        assertFalse(fault.message.orEmpty().contains("sensitive-ldap-details"))
+            assertEquals("Server", fault.fault.faultCodeAsQName.localPart)
+            assertFalse(fault.message.orEmpty().contains("sensitive-ldap-details"))
+            val event = logs.list.single()
+            assertTrue(event.formattedMessage.contains("auth_event=ldap_bind_error"))
+            assertTrue(event.formattedMessage.contains("error_type=CommunicationException"))
+            assertFalse(event.formattedMessage.contains("sensitive-ldap-details"))
+            assertFalse(event.formattedMessage.contains("test-password"))
+            assertNull(event.throwableProxy)
+        } finally {
+            logger.detachAppender(logs)
+            logs.stop()
+        }
     }
 
     private fun usernameToken(
