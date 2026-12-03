@@ -60,7 +60,7 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Deploy to dev-gcp
-        uses: nais/deploy/actions/deploy@6fe576e10c7a325643bad96566bd6cb180a2f782
+        uses: nais/deploy/actions/deploy@366155d39100be89109902c3c86e9559320240c0
         env:
           CLUSTER: dev-gcp
           RESOURCE: .nais/app.yaml
@@ -80,7 +80,7 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Deploy to prod-gcp
-        uses: nais/deploy/actions/deploy@6fe576e10c7a325643bad96566bd6cb180a2f782
+        uses: nais/deploy/actions/deploy@366155d39100be89109902c3c86e9559320240c0
         env:
           CLUSTER: prod-gcp
           RESOURCE: .nais/app-prod.yaml
