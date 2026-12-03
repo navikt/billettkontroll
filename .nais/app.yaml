@@ -45,6 +45,10 @@ spec:
 
   accessPolicy:
     outbound:
+      external:
+        - host: ldapgw.preprod.local
+          ports:
+            - port: 636
       rules:
         - application: skjermede-personer-pip
           namespace: nom
@@ -58,3 +62,7 @@ spec:
       value: "api://dev-gcp.nom.skjermede-personer-pip/.default"
     - name: ALLOWED_USERNAMES
       value: "srvInfotrygd-facade"
+    - name: LDAP_URL
+      value: "ldaps://ldapgw.preprod.local:636"
+    - name: LDAP_DOMAIN
+      value: "preprod.local"

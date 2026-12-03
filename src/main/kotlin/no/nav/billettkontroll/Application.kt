@@ -16,7 +16,17 @@ private val accessLog = LoggerFactory.getLogger("AccessLog")
 
 fun main() {
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8080
-    val (httpServer, endpoint) = startServer(port, PipEgenAnsattServiceImpl(), SecurityHeaderHandler())
+    val passwordValidator = CachingPasswordValidator(
+        LdapPasswordValidator(
+            url = requiredEnvironmentVariable("LDAP_URL"),
+            domain = requiredEnvironmentVariable("LDAP_DOMAIN")
+        )
+    )
+    val securityHandler = SecurityHeaderHandler(
+        allowedUsername = requiredEnvironmentVariable("ALLOWED_USERNAMES"),
+        passwordValidator = passwordValidator
+    )
+    val (httpServer, endpoint) = startServer(port, PipEgenAnsattServiceImpl(), securityHandler)
 
     Runtime.getRuntime().addShutdownHook(Thread {
         logger.info("Shutting down...")
@@ -30,6 +40,9 @@ fun main() {
 
     Thread.currentThread().join()
 }
+
+private fun requiredEnvironmentVariable(name: String): String =
+    requireNotNull(System.getenv(name)?.takeIf { it.isNotBlank() }) { "$name must be configured" }
 
 fun startServer(
     port: Int,

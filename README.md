@@ -21,6 +21,52 @@ Applikasjonen kaller [skjermede-personer-pip](https://github.com/navikt/skjermed
 
 Autentisering skjer via Azure AD Client Credentials.
 
+## Autentisering av SOAP-kall
+
+Kun servicebrukeren i `ALLOWED_USERNAMES` tillates. Klienten må sende ett WS-Security UsernameToken
+med brukernavn og et ikke-tomt passord med eksplisitt `PasswordText`-type. SAML, PasswordDigest
+og tvetydige sikkerhetsheadere avvises. Passordet kontrolleres med direkte LDAP-bind over TLS;
+applikasjonen lagrer ingen klientcredentials i miljøet og trenger ingen egen katalogbruker.
+
+Følgende miljøvariabler må være satt før oppstart:
+
+| Variabel | Innhold |
+|----------|---------|
+| `ALLOWED_USERNAMES` | Nøyaktig ett tillatt servicebrukernavn, ikke en kommaseparert liste |
+| `LDAP_URL` | Én `ldaps://`-serveradresse, eventuelt med port, uten søkebase eller credentials |
+| `LDAP_DOMAIN` | LDAP-domene som legges til det godkjente innkommende brukernavnet |
+
+NAIS-manifestene setter følgende verdier og åpner utgående trafikk til aktuell LDAP-vert på port 636:
+
+| Miljø | `LDAP_URL` | `LDAP_DOMAIN` |
+|-------|------------|-----------------------|
+| Dev / Q | `ldaps://ldapgw.preprod.local:636` | `preprod.local` |
+| Prod | `ldaps://ldapgw.adeo.no:636` | `adeo.no` |
+
+Brukernavnet kontrolleres mot `ALLOWED_USERNAMES` før LDAP-validering.
+Bindprincipal bygges som `<innkommende brukernavn>@<LDAP_DOMAIN>`; klienten kan ikke velge domene.
+Domenene er basert på historisk konfigurasjon. Bindformat, kontoens
+tilstedeværelse i aktuelt domene, nettverkstilgang og CA-tillit må verifiseres før produksjonssetting.
+JVM-ens standardoppsett for truststore beholdes. I kjøremiljøet må det verifiseres at
+standardtruststoren bruker plattformens CA-bundle og inneholder nødvendige CA-er.
+Ingen egen truststore eller `skipCaBundle: true` konfigureres; sertifikat- og vertsnavnkontroll beholdes.
+Applikasjonen starter ikke uten påkrevd LDAP-konfigurasjon.
+Tilkoblingstidsavbrudd er 3 sekunder og lesetidsavbrudd 5 sekunder.
+
+Vellykket autentisering mellomlagres i 30 minutter per replika, regnet fra LDAP-forsøkets start.
+Cachen inneholder bare en HMAC-fingerprint av brukernavn/passord med en tilfeldig prosesslokal nøkkel,
+ikke passordet.
+Cachetreff forlenger ikke levetiden. Et annet passord prøves mot LDAP og erstatter oppføringen
+bare ved vellykket autentisering. Ved feil avvises forespørselen uten å fjerne en fortsatt gyldig
+oppføring for det gamle passordet. Ved utløpt cache og LDAP-feil avvises også tidligere godkjente
+credentials. Omstart tømmer cachen.
+
+Rotasjon og sperring er ikke umiddelbar på tvers av replikaer: gamle credentials kan godtas frem
+til lokal cache utløper. Begge passord kan dessuten være gyldige i LDAP under en rotasjon.
+Feilpassord gir nye bindforsøk og kan utløse kontosperring i AD; kontopolicy og eventuell
+begrensning av forsøk må avklares før produksjonssetting. Dagens trådhåndtering beholdes,
+så et LDAP-kall kan forsinke andre forespørsler på samme replika.
+
 ## Lokal utvikling
 
 ### Forutsetninger
